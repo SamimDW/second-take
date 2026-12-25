@@ -25,7 +25,7 @@ const files = [
 ];
 const scope = self.registration.scope;
 const prefix = 'second-take:' + scope + ':';
-const cacheName = prefix + '738eba86e030b0a8';
+const cacheName = prefix + '35cdec9741453f20';
 const urls = new Set(files.map((file) => new URL(file, scope).href));
 
 self.addEventListener('install', (event) => {

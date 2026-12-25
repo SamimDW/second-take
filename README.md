@@ -1,66 +1,95 @@
 # Second Take
 
-Recover missing words from a second microphone recording. Compare the two versions, choose individual repairs and export a mono WAV. Both files stay in your browser.
+A microphone cuts out mid-sentence. A backup recorder caught the missing words, but it started late and its clock runs at a different speed. Second Take aligns the two recordings in your browser, finds silent gaps and lets you audition each repair before exporting a WAV.
 
-[Open Second Take](https://samimdawood.dev/assets/second-take/) · [Read the case study](https://samimdawood.dev/projects/second-take/)
+[Try the audio editor](https://samimdawood.dev/assets/second-take/) · [Read the case study](https://samimdawood.dev/projects/second-take/) · [Inspect the signal processing](web/engine.mjs)
 
-<img src="web/preview.svg" width="780" alt="Three gaps on the main recording with repaired audio highlighted in orange">
+[![The main mic, backup and repaired waveforms with three dropout intervals marked in orange](web/preview.svg)](https://samimdawood.dev/assets/second-take/)
+
+## Hear a repair
+
+1. Open the sample and select the headphones beside the first gap at **1.42 seconds**. You’ll hear the damaged section followed by the patch. Press **L** to repeat the comparison.
+2. Switch between **Original** and **Repaired** during playback. Select **Backup** on the timeline to hear the other microphone. Turn individual repairs off to check the edit boundaries.
+3. Choose **Export WAV** to render a mono PCM16 file. The editor exports the enabled repairs regardless of which track you are monitoring.
+
+## How close is the repair?
+
+The [sample](AUDIO.md) uses two studio microphones recording the same 16.73 seconds of speech. A preparation script mutes three sections of the main track and introduces a timing offset and clock drift on the backup. The editor receives the damaged main track and backup. A [separate test](tests/audio.test.mjs) compares its output to the intact main recording.
+
+| Check | Result on the bundled sample |
+| --- | --- |
+| Alignment from 16 matched windows | +480.015 ms offset and +99.54 ppm clock drift |
+| Dropout detection | 3 of 3 gaps found, covering 2.50 seconds |
+| Waveform correlation against the intact main track | 0.961, 0.959 and 0.938 across the three gaps |
+| RMS level difference inside the repairs | At most 0.53 dB in magnitude |
+| Undamaged control | No repairs suggested |
+
+The test also verifies that samples outside the repair and fade regions stay unchanged. Correlation measures waveform similarity. Different microphones capture different sound, so listen to the result before keeping a patch. [See individual measurements, recording credits and fixture generation](AUDIO.md).
 
 ## Run locally
 
-Serve the `web/` directory from the repository root. No API keys, build or dependency installation is needed.
+From the repository root, serve the included `web/` directory with Python 3. The compiled WebAssembly module and sample audio ship with the app.
 
 ```sh
 python3 -m http.server 4176 --bind 127.0.0.1 --directory web
 ```
 
-Open [Second Take](http://127.0.0.1:4176/) in a current browser. Only files inside `web/` are needed for static hosting.
+Open [localhost on port 4176](http://127.0.0.1:4176/) in a browser with Web Audio and WebAssembly. On Windows use `py` in place of `python3`. Static hosting needs only `web/` and HTTPS for offline use.
 
-## Try it
+## Use your own recordings
 
-The sample loads two simultaneous studio microphones from the [VCTK corpus](https://doi.org/10.7488/ds/2645). Choose **Compare** beside any repair to hear the damaged section and then the repaired one. Select a track name to listen to that track, or switch between Original and Repaired while playing. Use **Repeat** or press L to loop a track, an isolated gap or a comparison. A comparison alternates between the original and the repair. The three meters show the last 40 milliseconds of the recordings before volume adjustment. Use the switches to include or exclude individual patches. Export saves the repaired track as a mono PCM16 WAV.
+**Inputs.** Open two recordings of the same performance. Each file must be 4 seconds to 5 minutes long and at most 60 MiB. At least half of the shorter track must overlap. PCM WAV is the most predictable input. Other formats depend on your browser's decoder.
 
-**Open recordings** takes two files from the same performance. The main mic must have kept recording during each dropout. Try PCM WAV first. The browser handles other supported audio formats. Files must be 4 seconds to 5 minutes long, at most 60 MiB each. Half of the shorter track must overlap. The editor needs several seconds of distinctive shared speech.
+**When it works.** The main recorder must keep its timeline while the sound drops out. The backup must contain the missing speech. Automatic detection targets digital silence. Missing time, unrelated takes, long silences and strong reverberation can prevent a reliable match.
 
-## Repair a word and come back later
+**Manual editing.** For clipping or noise, select **Add repair** and drag across the waveform. Fine-tune the endpoints or enter times in seconds. Leave gain blank to match nearby speech or set it between −24 and +24 dB. Peak protection can reduce gain. Repairs must last at least one millisecond and cannot overlap, even if disabled. Undo and redo cover the last 100 edits.
 
-1. Seek to the start of a noisy or clipped word. Choose **Add repair**. Drag across the waveform, drag either edge or enter start and end times in seconds. The same speech must be present on the aligned backup.
-2. Leave gain blank to match nearby speech or enter a value between −24 and +24 dB. Peak protection can lower this setting. A selection must be at least one millisecond and cannot overlap another repair, even one switched off.
-3. Apply the edit and use **Compare** to hear it. Use the pencil to change the range or delete it. Use Undo and Redo for the last 100 edits, including switches. The keyboard shortcuts are Ctrl or Cmd with Z and Shift+Z.
-4. **Save project** downloads a `.take` file. It includes both original recordings and the edit list. Keep this file private. **Open recordings** lets you reopen the project in one step. The sample uses a reference to the included audio. Export WAV renders the enabled edits without the project data.
+**Privacy and saving.** Processing stays in your browser. **Save project** creates a `.take` file containing both source recordings and your edits. Keep it private. Sample projects reference the bundled files instead. Reopen a project through **Open → Open a saved project**. The editor reruns alignment and recalculates fades and gain. Use the same browser for compressed files when possible.
 
-The project loader validates a bounded JSON header, reads the embedded files as binary slices and reruns alignment. It checks the ranges against the new analysis and recalculates gain and fades. The same browser and decoder are recommended when reopening compressed formats.
+Once **Available offline** appears, you can reopen the app without a connection. The [service worker](web/offline.js) caches public app files and sample audio. Your own recordings stay out of that cache.
 
-When **Available offline** appears, you can reopen the app in this browser without a connection. The service worker caches a fixed set of public files under this app’s path. It prefers the network when connected. Clearing site data removes the offline copy.
+## Inside the editor
 
-If you change a file in the offline set, run `node tests/offline.test.mjs --update` before publishing. The test checks the release fingerprint and the list of client modules.
+| Stage | Implementation |
+| --- | --- |
+| Decode | [Audio I/O](web/audio.mjs) reads PCM16 WAV samples directly at the working rate. Other inputs go through Web Audio. Output uses the main WAV rate from 16 to 48 kHz, otherwise 48 kHz. |
+| Align | A [Web Worker](web/process.mjs) runs the [alignment engine](web/engine.mjs). It compares speech envelopes, refines matches with normalized correlation, rejects inconsistent windows and fits a linear clock model. It also checks for reversed polarity. |
+| Repair | The engine searches for at least 80 ms of digital silence, checks for usable backup audio and compares the surrounding speech. It matches local gain, limits peaks and crossfades each edge over up to 12 ms. |
+| Edit | The [editor](web/editor.mjs) keeps a history of [patch ranges, gain and enabled state](web/edits.mjs). The [project loader](web/project.mjs) validates saved edits against a fresh analysis and reads embedded recordings as binary slices. |
+| Render | [Rust compiled to WebAssembly](src/pcm.rs) computes waveform peaks and encodes PCM in blocks through a fixed-size buffer. [Canvas](web/timeline.mjs) renders the tracks. |
 
-## Implementation
+## Test and rebuild
 
-1. Decode to mono. PCM16 WAV input at the working rate uses a direct parser to keep unaffected mono samples bit-exact. Other codecs or rates go through Web Audio. Output uses the main WAV rate between 16 and 48 kHz, otherwise 48 kHz.
-2. In a Web Worker, estimate an initial time offset from the speech envelope and refine local window matches using normalized correlation. Fit a linear relationship between the microphone clocks, discard weak or inconsistent matches and account for reversed polarity.
-3. Search for digital silence lasting at least 80 ms with sound above the backup noise floor. Confirm local waveform agreement beside each patch so a different speaker later on the same file cannot pass solely on the strength of an earlier match. Estimate local gain from nearby speech, limit peaks and crossfade both edges over up to 12 ms. The same engine handles the sample and user recordings.
-4. Use a fixed-size Rust WebAssembly buffer to compute display peaks and stream the rendered samples into a WAV file in blocks. The timeline uses Canvas and Web Audio. Disabling an edit restores the original samples across the patch and both fades.
+Run the [browser module tests](tests/) with Node.js 22 or newer. They use the included audio and WebAssembly and need no network access.
 
-The Linear-inspired interface uses Inter, IBM Plex Mono and Lucide icons with license files in the web directory.
+```sh
+node --test tests/*.test.mjs
+```
 
-## What to expect
+The suite checks alignment, selective repair, rejected inputs, edit history, project round trips, playback, PCM encoding and the offline cache. [Additional speaker tests](AUDIO.md#additional-speakers) run when `SECOND_TAKE_VALIDATION_DIR` points to generated fixtures.
 
-Automatic detection targets short digital dropouts. You can replace clipping or noise manually if the backup is clearer. The editor cannot recreate missing speech without a backup or undo a cut that removed time. Long periods of silence, heavy reverberation, differently edited timelines and very different microphone placements can prevent a reliable match. Listen before exporting.
+<details>
+<summary>Test the Rust helpers and regenerate the browser assets</summary>
 
-See [the audio credits, test results and fixture instructions](AUDIO.md). The sample uses real speech with controlled mutes, level and timing changes. Only the test suite has the intact main track.
-
-## Checks and regeneration
-
-Run `node --test tests/*.test.mjs` with Node.js 22 or newer. To rebuild the audio helpers as well, install Rust and the `wasm32-unknown-unknown` target with rustup, then run the following from the repository root. The checked-in WASM works without a Rust toolchain on the client.
+Install Rust with rustup. From a POSIX shell at the repository root, run the following commands.
 
 ```sh
 mkdir -p target
 rustc --edition 2021 --test src/pcm.rs -o target/pcm-test
 target/pcm-test
+rustup target add wasm32-unknown-unknown
 rustc --edition 2021 --crate-type cdylib --target wasm32-unknown-unknown -O -C panic=abort -C strip=symbols src/pcm.rs -o web/pcm.wasm
-node --test tests/*.test.mjs
 node scripts/preview.mjs
+node tests/offline.test.mjs --update
+node --test tests/*.test.mjs
 ```
 
-The optional extra speaker checks use `SECOND_TAKE_VALIDATION_DIR` as described in [AUDIO.md](AUDIO.md).
+Keep LF line endings in `web/`. The offline test checks the exact bytes of cached files. After changing any of them, update the fingerprint with `node tests/offline.test.mjs --update` and rerun the suite before publishing.
+
+</details>
+
+## Credits
+
+The edited sample comes from [CSTR VCTK Corpus 0.92](https://doi.org/10.7488/ds/2645) by Junichi Yamagishi, Christophe Veaux and Kirsten MacDonald, University of Edinburgh. The [recordings and modifications](AUDIO.md#recording-and-license) use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Keep the recording credit when sharing the sample.
+
+The interface uses [Inter](web/inter-license.txt), [IBM Plex Mono](web/mono-license.txt) and [Lucide](web/lucide-license.txt).
