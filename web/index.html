@@ -9,6 +9,9 @@
       content="Repair gaps in a speech recording using a backup mic. Align two takes, audition individual repairs and export a WAV locally."
     />
     <meta name="theme-color" content="#101013" />
+    <link rel="manifest" href="manifest.json" />
+    <link rel="apple-touch-icon" href="app-192.png" />
+    <script type="module" src="ready.mjs"></script>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
     <link rel="preload" href="inter.woff2" as="font" crossorigin />
     <style>
@@ -32,6 +35,14 @@
           <button id="open">
             <i data-icon="folder-open"></i>Open<span class="extended"> recordings</span>
           </button>
+          <button
+            id="save"
+            disabled
+            aria-label="Save project"
+            title="Save project with both recordings"
+          >
+            <i data-icon="save"></i><span>Save project</span>
+          </button>
           <button id="export" class="primary" disabled>
             <i data-icon="download"></i>Export<span class="extended"> WAV</span>
           </button>
@@ -45,7 +56,9 @@
             <h1 id="title">Rainbow Passage</h1>
             <button id="sample-tag" title="About the sample">Sample</button>
           </div>
-          <p id="description">Hear each gap before and after repair with audio from a backup mic.</p>
+          <p id="description">
+            Hear each gap before and after repair with audio from a backup mic.
+          </p>
         </div>
         <div class="modes" role="group" aria-label="Compare recordings">
           <button data-mode="primary" disabled aria-pressed="false">Original</button>
@@ -141,6 +154,9 @@
             <div id="markers"></div>
             <div id="heard"></div>
             <div id="cursor"></div>
+            <div id="selection" hidden>
+              <i data-edge="start" aria-hidden="true"></i><i data-edge="end" aria-hidden="true"></i>
+            </div>
             <div id="hover-time" hidden></div>
             <input
               id="seek"
@@ -158,17 +174,92 @@
           <input id="pan" type="range" min="0" max="1000" value="0" aria-label="Scroll timeline" />
         </div>
         <div class="legend">
-          <span class="key missing">Dropout</span><span class="key patch">Restored audio</span
+          <span class="key missing">Repair range</span><span class="key patch">Restored audio</span
           ><span id="format"></span>
         </div>
+        <form id="edit" hidden aria-label="Repair selection">
+          <div class="line">
+            <h2 id="editing">New repair</h2>
+            <span id="range-length"></span>
+            <button
+              type="button"
+              id="delete"
+              class="plain"
+              aria-label="Delete repair"
+              title="Delete repair"
+            >
+              <i data-icon="trash-2"></i>
+            </button>
+          </div>
+          <div class="edit-fields">
+            <label
+              >Start (sec)<input
+                id="start"
+                type="number"
+                inputmode="decimal"
+                required
+                min="0"
+                step="any"
+            /></label>
+            <label
+              >End (sec)<input
+                id="end"
+                type="number"
+                inputmode="decimal"
+                required
+                min="0"
+                step="any"
+            /></label>
+            <label
+              >Gain (dB)<input
+                id="db"
+                type="number"
+                min="-24"
+                max="24"
+                step="any"
+                placeholder="Auto"
+            /></label>
+            <div class="edit-actions">
+              <button type="button" id="cancel-edit" class="plain">Cancel</button>
+              <button class="primary" id="apply">Apply repair</button>
+            </div>
+          </div>
+          <p id="edit-hint">
+            Drag across the waveform or move either edge. Leave gain empty to match the main mic.
+          </p>
+          <p id="edit-error" role="alert" hidden></p>
+        </form>
       </section>
       <div class="summary">
         <section class="repairs">
           <div class="line">
             <h2>Repairs <span id="count"></span></h2>
-            <span id="restored"></span><span id="listening" role="status" hidden></span>
+            <div class="edit-tools">
+              <button
+                class="plain"
+                id="undo"
+                aria-label="Undo"
+                title="Undo (Ctrl or Cmd + Z)"
+                disabled
+              >
+                <i data-icon="undo-2"></i>
+              </button>
+              <button
+                class="plain"
+                id="redo"
+                aria-label="Redo"
+                title="Redo (Ctrl or Cmd + Shift + Z)"
+                disabled
+              >
+                <i data-icon="redo-2"></i>
+              </button>
+              <button id="add" disabled><i data-icon="plus"></i>Add repair</button>
+            </div>
           </div>
           <div id="rows"></div>
+          <div class="repair-total">
+            <span id="restored"></span><span id="listening" role="status" hidden></span>
+          </div>
         </section>
         <section class="metrics">
           <div class="line">
@@ -194,19 +285,35 @@
         </section>
       </div>
       <footer>
-        <span><i data-icon="lock-keyhole"></i>Audio stays on this device</span>
+        <span><i data-icon="lock-keyhole"></i>Audio stays on this device</span
+        ><span id="offline"></span>
         <button class="plain" id="credit">Sample credits <i data-icon="arrow-up-right"></i></button>
         <button class="plain" id="reset" hidden><i data-icon="undo-2"></i>Load sample</button>
       </footer>
     </main>
+    <dialog id="unsaved" aria-labelledby="unsaved-title">
+      <h2 id="unsaved-title">Keep your edits?</h2>
+      <p>
+        Opening a different recording will replace this session. Choose Keep editing and save the
+        project to return to these edits later.
+      </p>
+      <div class="dialog-actions">
+        <button class="close primary">Keep editing</button>
+        <button id="discard">Continue without saving</button>
+      </div>
+    </dialog>
     <dialog id="files" aria-labelledby="open-title">
       <div class="line">
         <h2 id="open-title">Open recordings</h2>
         <button class="plain close" aria-label="Close"><i data-icon="x"></i></button>
       </div>
+      <label class="project-input"
+        ><i data-icon="folder-open"></i>Open a saved project <small>.take</small
+        ><input id="project" type="file" aria-label="Open a saved project" accept=".take"
+      /></label>
       <p>
-        Choose two recordings of the same speech. The main mic should have gaps where the backup
-        still has sound.
+        Or choose two recordings of the same speech. Use the clearer backup to replace gaps, noise
+        or clipping on the main mic.
       </p>
       <div class="drop">
         <label
@@ -264,9 +371,19 @@
           </li>
         </ol>
         <p>
-          Only sustained digital silence with sound on the backup is eligible. Deleted time,
-          clipping, noisy speech and missing audio on both mics require other editing tools. No
-          speech is generated.
+          Automatic repairs target digital silence. For a noisy or clipped word, seek to it, select
+          <b>Add repair</b> and drag across the waveform. Adjust either edge and set an optional
+          backup gain from −24 to +24 dB. Apply the repair, then compare it. Use the pencil to
+          revise or delete it. Undo and redo work across all repairs.
+        </p>
+        <p>
+          <b>Save project</b> downloads a .take file with both original recordings and your edits.
+          Choose <b>Open</b> and then <b>Open a saved project</b> to continue later. Keep this file
+          private. The included sample project references the built-in audio.
+        </p>
+        <p>
+          The same speech must exist on the backup. Deleted time cannot be restored. No speech is
+          generated.
         </p>
         <p class="note">
           Press Space to play or pause and L to repeat a track, gap or comparison. Use the arrow

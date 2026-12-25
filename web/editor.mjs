@@ -1,4 +1,6 @@
 import { decode, pcmTools, togglePatch, workingRate } from './audio.mjs';
+import { setRepair, removeRepair, snapshot, restore } from './edits.mjs';
+import { packProject, unpackProject } from './project.mjs';
 import { level, nextPass, segment } from './playback.mjs';
 import { timeline, pad, stamp } from './timeline.mjs';
 
@@ -16,7 +18,7 @@ let pcm,
   files = [],
   toastTimeout;
 const signed = (x, digits = 0) => (x > 0 ? '+' : '') + x.toFixed(digits);
-const chart = timeline({ seek, audition });
+const chart = timeline({ seek, audition, select });
 const duration = () => session.primary.length / session.rate;
 const gaps = () => session.analysis.gaps;
 function toast(value) {
@@ -237,6 +239,7 @@ $('play').onclick = togglePlay;
 document.addEventListener('keydown', (e) => {
   if (
     !session ||
+    e.target.matches('input[type=number]') ||
     !['Space', 'KeyL'].includes(e.code) ||
     e.repeat ||
     e.altKey ||
@@ -277,12 +280,162 @@ function listen(track) {
   chart.listen(track);
 }
 for (const b of all('[data-mode]')) b.onclick = () => listen(b.dataset.mode);
+let checkpoint = '';
+const past = [],
+  future = [];
+let editing = null;
+function historyButtons() {
+  const busy = !$('edit').hidden;
+  $('undo').disabled = busy || !past.length;
+  $('redo').disabled = busy || !future.length;
+  $('add').disabled = busy || !session;
+  $('save').disabled = busy || !session;
+  for (const button of all('#open,#reset,.edit-row,.toggle')) button.disabled = busy;
+  $('export').disabled = busy || !session?.enabled.some(Boolean);
+}
+function record(previous) {
+  past.push(previous);
+  if (past.length > 100) past.shift();
+  future.length = 0;
+  historyButtons();
+}
+function redraw(focus) {
+  audio = null;
+  list();
+  historyButtons();
+  chart.refresh();
+  if (focus != null && gaps()[focus]) {
+    const row = $('rows').children[focus];
+    $('rows').scrollTop = Math.max(0, row.offsetTop - $('rows').offsetTop - 49);
+    if (!reduceMotion.matches)
+      row.animate([{ backgroundColor: '#ae95ff30' }, { backgroundColor: 'transparent' }], {
+        duration: 700,
+      });
+    listen('output');
+    seek(gaps()[focus].start);
+  } else chart.moved(position);
+}
+function revert(from, to) {
+  if (!session || !from.length || !$('edit').hidden) return;
+  stop();
+  const previous = snapshot(session);
+  restore(session, from.at(-1));
+  from.pop();
+  to.push(previous);
+  redraw();
+  toast(from === past ? 'Edit undone' : 'Edit redone');
+}
+$('undo').onclick = () => revert(past, future);
+$('redo').onclick = () => revert(future, past);
+document.addEventListener('keydown', (e) => {
+  if (!session || document.querySelector('dialog[open]')) return;
+  if (e.key === 'Escape' && !$('edit').hidden) {
+    finishEdit();
+    return;
+  }
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.target.closest('input[type=number]')) return;
+  if (e.code === 'KeyZ' || e.code === 'KeyY') {
+    e.preventDefault();
+    $(e.shiftKey || e.code === 'KeyY' ? 'redo' : 'undo').click();
+  }
+});
+function bounds() {
+  return { start: $('start').valueAsNumber, end: $('end').valueAsNumber };
+}
+function showSelection(center = false) {
+  const { start, end } = bounds();
+  $('edit-error').hidden = true;
+  const valid = start >= 0 && start < end && end <= duration() + 1e-6;
+  $('range-length').textContent = valid ? (end - start).toFixed(3) + ' s' : '';
+  // Keep drag selection active even while correcting an invalid field.
+  chart.selection(valid ? { start, end } : { start: -2, end: -1 }, center && valid);
+}
+function select(a, b, center = false) {
+  if ($('edit').hidden) return;
+  if (source) stop();
+  $('start').value = +Math.max(0, Math.min(a, b)).toFixed(6);
+  $('end').value = Math.min(Math.floor(duration() * 1e6) / 1e6, +Math.max(a, b).toFixed(6));
+  showSelection(center);
+}
+function beginEdit(i = null) {
+  stop();
+  let g = gaps()[i];
+  if (!g) {
+    // Seed the new range in unclaimed time at or after the playhead.
+    for (const cursor of [position, 0]) {
+      let at = cursor;
+      for (const item of [...gaps(), { start: duration(), end: duration() }]) {
+        if (item.start - at >= 0.001) {
+          g = { start: at, end: Math.min(at + 0.5, item.start) };
+          break;
+        }
+        at = Math.max(at, item.end);
+      }
+      if (g) break;
+    }
+    if (!g) return toast('Edit an existing repair to free up space.');
+  }
+  editing = i;
+  $('editing').textContent = i === null ? 'New repair' : 'Edit repair ' + pad(i + 1);
+  $('delete').hidden = i === null;
+  $('db').value = g.db ?? '';
+  $('edit').hidden = false;
+  historyButtons();
+  select(g.start, g.end, true);
+  if (matchMedia('(pointer: fine)').matches) $('start').focus({ preventScroll: true });
+  if ($('edit').getBoundingClientRect().bottom > innerHeight)
+    $('edit').scrollIntoView({ block: 'end' });
+}
+function finishEdit() {
+  $('edit').hidden = true;
+  chart.selection(null);
+  historyButtons();
+  $('add').focus({ preventScroll: true });
+}
+$('add').onclick = () => beginEdit();
+$('cancel-edit').onclick = finishEdit;
+$('delete').onclick = () => {
+  stop();
+  const previous = snapshot(session);
+  removeRepair(session, editing);
+  record(previous);
+  finishEdit();
+  redraw();
+  toast('Repair removed');
+};
+$('edit').oninput = () => showSelection();
+$('edit').onsubmit = (e) => {
+  e.preventDefault();
+  stop();
+  const previous = snapshot(session);
+  let index;
+  try {
+    index = setRepair(session, editing, {
+      ...bounds(),
+      db: $('db').value === '' ? null : $('db').valueAsNumber,
+    });
+  } catch (e) {
+    $('edit-error').textContent = e.message;
+    $('edit-error').hidden = false;
+    return;
+  }
+  record(previous);
+  finishEdit();
+  redraw(index);
+  const g = gaps()[index];
+  toast(
+    g.limited
+      ? 'Peak protection limited gain to ' + signed(20 * Math.log10(g.gain), 1) + ' dB'
+      : 'Repair applied · Compare to hear the change',
+  );
+};
 function total() {
   const seconds = gaps().reduce((sum, g, i) => sum + (session.enabled[i] ? g.end - g.start : 0), 0);
   $('restored').textContent = seconds.toFixed(2) + ' s restored';
-  $('export').disabled = !session.enabled.some(Boolean);
+  historyButtons();
 }
 function list() {
+  $('back').disabled = $('next').disabled = !gaps().length;
   $('count').textContent = gaps().length;
   $('rows').innerHTML =
     gaps()
@@ -304,7 +457,9 @@ function list() {
           '</span></button>' +
           '<button class="plain compare" data-compare="' +
           i +
-          '" title="Hear before and after" aria-label="Compare gap ' +
+          '" ' +
+          (session.enabled[i] ? '' : 'disabled') +
+          ' title="Hear before and after" aria-label="Compare gap ' +
           (i + 1) +
           ' before and after" aria-pressed="false">' +
           icon('headphones') +
@@ -315,17 +470,28 @@ function list() {
           '<span class="gain" title="Backup gain">' +
           signed(20 * Math.log10(g.gain), 1) +
           ' dB</span>' +
-          '<button class="toggle" role="switch" aria-checked="true" aria-label="Apply repair ' +
+          '<button class="plain edit-row" data-edit="' +
+          i +
+          '" aria-label="Edit repair ' +
+          (i + 1) +
+          '" title="Adjust range and gain">' +
+          icon('pencil') +
+          '</button>' +
+          '<button class="toggle" role="switch" aria-checked="' +
+          session.enabled[i] +
+          '" aria-label="Apply repair ' +
           (i + 1) +
           '" title="Include this repair in the output" data-index="' +
           i +
           '"></button></div>',
       )
       .join('') ||
-    '<p>The recordings match, but no digital dropouts with usable backup audio were found.</p>';
+    '<p>No repairs yet. Seek to a noisy word and choose Add repair to use the backup mic.</p>';
   total();
 }
 $('rows').onclick = (e) => {
+  const edit = e.target.closest('[data-edit]');
+  if (edit) return beginEdit(Number(edit.dataset.edit));
   const button = e.target.closest('[data-compare]');
   if (button) {
     const i = Number(button.dataset.compare),
@@ -346,6 +512,7 @@ $('rows').onclick = (e) => {
   }
   const on = !session.enabled[i];
   if (comparing === i || paused?.comparing === i) stop();
+  record(snapshot(session));
   togglePatch(session, i, on);
   b.parentElement.querySelector('.compare').disabled = !on;
   b.setAttribute('aria-checked', String(on));
@@ -362,22 +529,25 @@ function render(s) {
   position = 0;
   audio = null;
   session = s;
-  s.enabled = s.analysis.gaps.map(() => true);
-  s.output = s.restored.slice();
+  past.length = future.length = 0;
+  checkpoint = JSON.stringify(snapshot(s));
+  $('rows').scrollTop = 0;
   const sample = !s.name;
   $('title').textContent = s.name || 'Rainbow Passage';
   $('sample-tag').hidden = !sample;
   $('credit').hidden = !sample;
   $('reset').hidden = sample;
+  $('save').title = sample
+    ? 'Save the edits for this sample'
+    : 'Save project with both original recordings';
   $('description').textContent = sample
     ? 'Hear each gap before and after repair with audio from a backup mic.'
-    : 'Review each patch before exporting the repaired recording.';
+    : 'Add a repair for noisy speech or adjust a detected gap. Compare before exporting.';
   $('format').textContent = s.rate / 1000 + ' kHz · Mono';
   $('offset').textContent = signed(s.analysis.offset * 1000) + ' ms';
   $('drift').textContent = signed(s.analysis.driftPpm) + ' ppm';
   $('correlation').textContent = s.analysis.confidence.toFixed(3);
   for (const b of all('[data-mode],#play,#seek,#repeat')) b.disabled = false;
-  $('back').disabled = $('next').disabled = !gaps().length;
   $('message').hidden = true;
   $('workspace').setAttribute('aria-busy', 'false');
   list();
@@ -431,11 +601,12 @@ function cancel() {
   processing?.();
 }
 function fileState(busy) {
+  $('project').disabled = busy;
   $('analyze').disabled = busy || !files[0] || !files[1];
   $('load-sample').disabled = busy;
   for (const el of all('.drop input')) el.disabled = busy;
 }
-async function load(pair) {
+async function load(pair, projectFile) {
   cancel();
   stop();
   const token = request;
@@ -443,9 +614,19 @@ async function load(pair) {
   const dialog = $('files').open;
   const status = dialog ? $('notice') : $('message');
   status.hidden = false;
-  status.textContent = pair ? 'Aligning the recordings…' : 'Aligning the sample recordings…';
+  status.textContent = projectFile
+    ? 'Opening project…'
+    : pair
+      ? 'Aligning the recordings…'
+      : 'Aligning the sample recordings…';
   fileState(true);
   try {
+    const saved = projectFile ? await unpackProject(projectFile) : null;
+    if (token !== request) return;
+    if (saved) {
+      pair = saved.files;
+      status.textContent = 'Restoring your project…';
+    }
     if (!pcm)
       pcm = pcmTools((await WebAssembly.instantiate(await getFile('pcm.wasm'))).instance.exports);
     const bytes = pair ? await pair[0].arrayBuffer() : await getFile('sample/primary.wav');
@@ -457,12 +638,27 @@ async function load(pair) {
     if (token !== request) return;
     const result = await processPair(main, backup, rate);
     if (token !== request) return;
-    render({
+    const next = {
       ...result,
-      name: pair?.[0].name.replace(/\.[^.]*$/, '') || (pair ? 'Recording' : ''),
-    });
+      files: pair,
+      name:
+        saved?.name ??
+        (pair?.[0].name.replace(/\.[^.]*$/, '').replace(/[\x00-\x1f/\\]/g, '_') ||
+          (pair ? 'Recording' : '')),
+      enabled: result.analysis.gaps.map(() => true),
+      output: result.restored.slice(),
+    };
+    if (saved) {
+      if (saved.rate !== rate || saved.length !== result.primary.length)
+        throw Error(
+          'The audio duration changed. Reopen this project in the browser that saved it.',
+        );
+      restore(next, saved.edits);
+    }
+    render(next);
     if (dialog) $('files').close();
-    if (pair)
+    if (saved) toast('Project restored');
+    else if (pair)
       toast(
         gaps().length
           ? gaps().length + ' repair' + (gaps().length === 1 ? '' : 's') + ' ready to review'
@@ -509,19 +705,38 @@ inputs.forEach((input, i) => {
     if (!input.disabled) pick(i, e.dataTransfer.files[0]);
   };
 });
-$('analyze').onclick = () => load([...files]);
-$('load-sample').onclick = $('reset').onclick = () => load();
-$('open').onclick = () => {
-  cancel();
-  stop();
-  $('message').hidden = true;
-  $('workspace').setAttribute('aria-busy', 'false');
-  inputs.forEach((el, i) => {
-    el.value = '';
-    pick(i, null);
-  });
-  $('files').showModal();
+$('project').onchange = () => {
+  const file = $('project').files[0];
+  $('project').value = '';
+  if (file) load(null, file);
 };
+$('analyze').onclick = () => load([...files]);
+function changeRecording(next) {
+  if (session?.name && JSON.stringify(snapshot(session)) !== checkpoint) {
+    stop();
+    $('discard').onclick = () => {
+      $('unsaved').close();
+      next();
+    };
+    $('unsaved').showModal();
+    return;
+  }
+  next();
+}
+$('load-sample').onclick = () => load();
+$('reset').onclick = () => changeRecording(() => load());
+$('open').onclick = () =>
+  changeRecording(() => {
+    cancel();
+    stop();
+    $('message').hidden = true;
+    $('workspace').setAttribute('aria-busy', 'false');
+    inputs.forEach((el, i) => {
+      el.value = '';
+      pick(i, null);
+    });
+    $('files').showModal();
+  });
 $('files').onclose = () => {
   cancel();
   $('workspace').setAttribute('aria-busy', 'false');
@@ -543,16 +758,33 @@ $('credit').onclick = $('sample-tag').onclick = () => guide('credits', 'About th
 $('details').onclick = () => guide('alignment', 'Track alignment');
 for (const b of all('.close')) b.onclick = () => b.closest('dialog').close();
 
-$('export').onclick = () => {
-  const file = pcm.encode(session.output, session.rate, session.name ? '' : credit);
+function download(file, suffix) {
   const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   a.href = url;
-  a.download = (session.name || 'rainbow-passage') + '-repaired.wav';
+  a.download = (session.name || 'rainbow-passage') + suffix;
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+$('save').onclick = () => {
+  try {
+    const state = snapshot(session);
+    download(packProject(session, state), '.take');
+    checkpoint = JSON.stringify(state);
+    toast(
+      session.files
+        ? 'Project saved with both original recordings'
+        : 'Project saved with sample edits',
+    );
+  } catch (e) {
+    toast(e.message || 'Could not save project.');
+  }
+};
+$('export').onclick = () => {
+  const file = pcm.encode(session.output, session.rate, session.name ? '' : credit);
+  download(file, '-repaired.wav');
   toast('Exported mono WAV · 16-bit · ' + session.rate / 1000 + ' kHz');
 };
 load();

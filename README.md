@@ -2,13 +2,13 @@
 
 Recover missing words from a second microphone recording. Compare the two versions, choose individual repairs and export a mono WAV. Both files stay in your browser.
 
-[Open the live demo](https://samimdawood.dev/assets/second-take/) · [Read the case study](https://samimdawood.dev/projects/second-take/)
+[Open Second Take](https://samimdawood.dev/assets/second-take/) · [Read the case study](https://samimdawood.dev/projects/second-take/)
 
 <img src="web/preview.svg" width="780" alt="Three gaps on the main recording with repaired audio highlighted in orange">
 
 ## Run locally
 
-Serve the `web/` directory from the repository root. No API keys, build or dependency installation is needed for the demo.
+Serve the `web/` directory from the repository root. No API keys, build or dependency installation is needed.
 
 ```sh
 python3 -m http.server 4176 --bind 127.0.0.1 --directory web
@@ -22,6 +22,19 @@ The sample loads two simultaneous studio microphones from the [VCTK corpus](http
 
 **Open recordings** takes two files from the same performance. The main mic must have kept recording during each dropout. Try PCM WAV first. The browser handles other supported audio formats. Files must be 4 seconds to 5 minutes long, at most 60 MiB each. Half of the shorter track must overlap. The editor needs several seconds of distinctive shared speech.
 
+## Repair a word and come back later
+
+1. Seek to the start of a noisy or clipped word. Choose **Add repair**. Drag across the waveform, drag either edge or enter start and end times in seconds. The same speech must be present on the aligned backup.
+2. Leave gain blank to match nearby speech or enter a value between −24 and +24 dB. Peak protection can lower this setting. A selection must be at least one millisecond and cannot overlap another repair, even one switched off.
+3. Apply the edit and use **Compare** to hear it. Use the pencil to change the range or delete it. Use Undo and Redo for the last 100 edits, including switches. The keyboard shortcuts are Ctrl or Cmd with Z and Shift+Z.
+4. **Save project** downloads a `.take` file. It includes both original recordings and the edit list. Keep this file private. **Open recordings** lets you reopen the project in one step. The sample uses a reference to the included audio. Export WAV renders the enabled edits without the project data.
+
+The project loader validates a bounded JSON header, reads the embedded files as binary slices and reruns alignment. It checks the ranges against the new analysis and recalculates gain and fades. The same browser and decoder are recommended when reopening compressed formats.
+
+When **Available offline** appears, you can reopen the app in this browser without a connection. The service worker caches a fixed set of public files under this app’s path. It prefers the network when connected. Clearing site data removes the offline copy.
+
+If you change a file in the offline set, run `node tests/offline.test.mjs --update` before publishing. The test checks the release fingerprint and the list of client modules.
+
 ## Implementation
 
 1. Decode to mono. PCM16 WAV input at the working rate uses a direct parser to keep unaffected mono samples bit-exact. Other codecs or rates go through Web Audio. Output uses the main WAV rate between 16 and 48 kHz, otherwise 48 kHz.
@@ -29,11 +42,11 @@ The sample loads two simultaneous studio microphones from the [VCTK corpus](http
 3. Search for digital silence lasting at least 80 ms with sound above the backup noise floor. Confirm local waveform agreement beside each patch so a different speaker later on the same file cannot pass solely on the strength of an earlier match. Estimate local gain from nearby speech, limit peaks and crossfade both edges over up to 12 ms. The same engine handles the sample and user recordings.
 4. Use a fixed-size Rust WebAssembly buffer to compute display peaks and stream the rendered samples into a WAV file in blocks. The timeline uses Canvas and Web Audio. Disabling an edit restores the original samples across the patch and both fades.
 
-The Linear-inspired interface uses Inter, IBM Plex Mono and Lucide icons with license files in the demo directory.
+The Linear-inspired interface uses Inter, IBM Plex Mono and Lucide icons with license files in the web directory.
 
 ## What to expect
 
-This targets short dropouts. It cannot recreate missing speech without a backup, undo a cut that removed time, or reconstruct clipped or noisy speech. Long periods of silence, heavy reverberation, differently edited timelines and very different microphone placements can prevent a reliable match. Listen before exporting.
+Automatic detection targets short digital dropouts. You can replace clipping or noise manually if the backup is clearer. The editor cannot recreate missing speech without a backup or undo a cut that removed time. Long periods of silence, heavy reverberation, differently edited timelines and very different microphone placements can prevent a reliable match. Listen before exporting.
 
 See [the audio credits, test results and fixture instructions](AUDIO.md). The sample uses real speech with controlled mutes, level and timing changes. Only the test suite has the intact main track.
 

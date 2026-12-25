@@ -19,7 +19,7 @@ function niceInterval(total, columns) {
 }
 
 // Draw the audio once per zoom or edit. The moving playhead is a separate layer.
-export function timeline({ seek, audition }) {
+export function timeline({ seek, audition, select }) {
   const chart = $('chart'),
     canvas = $('wave'),
     ctx = canvas.getContext('2d');
@@ -46,6 +46,14 @@ export function timeline({ seek, audition }) {
   const relative = (t) => (t - start) / span();
   const limit = () => Math.max(1, Math.min(1024, duration / 0.6));
 
+  let range;
+  const selection = $('selection');
+  function showRange() {
+    selection.hidden = !range;
+    if (!range) return;
+    selection.style.left = 100 * relative(range.start) + '%';
+    selection.style.width = (100 * (range.end - range.start)) / span() + '%';
+  }
   function draw() {
     if (!session || !chart.clientWidth) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -176,6 +184,7 @@ export function timeline({ seek, audition }) {
       pan.value = (1000 * start) / (duration - span());
       pan.style.setProperty('--thumb', Math.max(26, w / zoom) + 'px');
     }
+    showRange();
     showCursor();
   }
   function showCursor() {
@@ -242,7 +251,11 @@ export function timeline({ seek, audition }) {
     if (e.button !== 0 || !e.isPrimary) return;
     e.preventDefault();
     stopZoom();
-    gesture = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    gesture = { x: e.clientX, y: e.clientY, id: e.pointerId, t: pointerTime(e).t };
+    if (range) {
+      slider.setPointerCapture(e.pointerId);
+      return;
+    }
     slider.setPointerCapture(e.pointerId);
     drag = e.pointerType !== 'touch';
     if (drag) {
@@ -268,7 +281,8 @@ export function timeline({ seek, audition }) {
       }
       drag = true;
     }
-    seek(t);
+    if (range) select(gesture.t, t);
+    else seek(t);
   };
   slider.onpointerup = (e) => {
     if (gesture?.id === e.pointerId && !drag) seek(pointerTime(e).t);
@@ -294,6 +308,21 @@ export function timeline({ seek, audition }) {
       );
     }
   };
+  for (const handle of selection.children) {
+    const edge = handle.dataset.edge;
+    handle.onpointerdown = (e) => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      stopZoom();
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+    };
+    handle.onpointermove = (e) => {
+      if (!range || !handle.hasPointerCapture(e.pointerId)) return;
+      const t = pointerTime(e).t;
+      if (edge === 'start') select(Math.min(t, range.end - 0.001), range.end);
+      else select(range.start, Math.max(t, range.start + 0.001));
+    };
+  }
   new ResizeObserver(draw).observe(chart);
   document.fonts.ready.then(draw);
   return {
@@ -310,6 +339,18 @@ export function timeline({ seek, audition }) {
       $('duration').textContent = stamp(duration);
       envelopes = Object.fromEntries(tracks.map((k) => [k, tools.envelope(s[k])]));
       draw();
+    },
+    selection(bounds, center = false) {
+      range = bounds;
+      if (bounds && center && zoom > 1) {
+        stopZoom();
+        zoom = targetZoom = Math.min(
+          zoom,
+          duration / Math.min(duration, (bounds.end - bounds.start) * 1.5),
+        );
+        start = clamp((bounds.start + bounds.end - span()) / 2, duration - span());
+        draw();
+      } else showRange();
     },
     moved,
     listen(k) {
