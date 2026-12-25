@@ -1,0 +1,21 @@
+{
+  "sampleRate": 24000,
+  "duration": 16.73,
+  "offset": 0.48,
+  "paddingSamples": 11536,
+  "driftPpm": 100,
+  "gaps": [
+    {
+      "start": 1.42,
+      "end": 2.12
+    },
+    {
+      "start": 6.7,
+      "end": 7.46
+    },
+    {
+      "start": 12.79,
+      "end": 13.83
+    }
+  ]
+}

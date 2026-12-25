@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Second Take · Audio repair</title>
+    <meta
+      name="description"
+      content="Repair gaps in a speech recording using a backup mic. Align two takes, audition individual repairs and export a WAV locally."
+    />
+    <meta name="theme-color" content="#101013" />
+    <link rel="icon" href="mark.svg" type="image/svg+xml" />
+    <link rel="preload" href="inter.woff2" as="font" crossorigin />
+    <style>
+      @media (prefers-reduced-motion: no-preference) {
+        @view-transition {
+          navigation: auto;
+        }
+      }
+    </style>
+    <link rel="stylesheet" href="editor.css" />
+    <script type="module" src="editor.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div class="brand"><img src="mark.svg" width="28" height="28" alt="" />Second Take</div>
+        <nav aria-label="Session">
+          <button id="help" class="plain" aria-label="How it works">
+            <i data-icon="circle-help"></i><span>How it works</span>
+          </button>
+          <button id="open">
+            <i data-icon="folder-open"></i>Open<span class="extended"> recordings</span>
+          </button>
+          <button id="export" class="primary" disabled>
+            <i data-icon="download"></i>Export<span class="extended"> WAV</span>
+          </button>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <div class="heading">
+            <h1 id="title">Rainbow Passage</h1>
+            <button id="sample-tag" title="About the sample">Sample</button>
+          </div>
+          <p id="description">Hear each gap before and after repair with audio from a backup mic.</p>
+        </div>
+        <div class="modes" role="group" aria-label="Compare recordings">
+          <button data-mode="primary" disabled aria-pressed="false">Original</button>
+          <button data-mode="output" disabled aria-pressed="true">Repaired</button>
+        </div>
+      </section>
+      <div id="message" role="status">Aligning the sample recordings…</div>
+      <section class="editor" aria-label="Audio timeline" id="workspace" aria-busy="true">
+        <div class="transport">
+          <div class="playback">
+            <button class="plain" id="back" aria-label="Previous gap" title="Previous gap" disabled>
+              <i data-icon="skip-back"></i>
+            </button>
+            <button id="play" class="play" aria-label="Play" title="Play or pause (Space)" disabled>
+              <i data-icon="play"></i>
+            </button>
+            <button class="plain" id="next" aria-label="Next gap" title="Next gap" disabled>
+              <i data-icon="skip-forward"></i>
+            </button>
+          </div>
+          <div class="clock">
+            <span id="now">00:00.000</span
+            ><span class="end"> / <span id="duration">00:00.000</span></span>
+          </div>
+          <div class="volume">
+            <button
+              class="plain"
+              id="repeat"
+              aria-label="Repeat playback"
+              aria-pressed="false"
+              title="Repeat the track, gap or comparison (L)"
+              disabled
+            >
+              <i data-icon="repeat"></i>
+            </button>
+            <button class="plain" aria-label="Mute" id="mute" title="Mute">
+              <i data-icon="volume-2"></i>
+            </button>
+            <input
+              type="range"
+              id="volume"
+              min="0"
+              max="100"
+              value="85"
+              aria-label="Playback volume"
+            />
+          </div>
+          <div class="zoom">
+            <button class="plain" id="out" aria-label="Zoom out" title="Zoom out" disabled>
+              <i data-icon="minus"></i>
+            </button>
+            <button class="plain" id="fit" aria-label="Fit timeline" title="Fit timeline" disabled>
+              <i data-icon="scan"></i>
+            </button>
+            <button class="plain" id="in" aria-label="Zoom in" title="Zoom in" disabled>
+              <i data-icon="plus"></i>
+            </button>
+          </div>
+        </div>
+        <div class="timeline">
+          <div class="labels">
+            <div class="ruler-label"><i data-icon="clock-3"></i><span>Time</span></div>
+            <button
+              data-mode="primary"
+              aria-pressed="false"
+              disabled
+              title="Listen to the main microphone"
+            >
+              <i data-icon="mic"></i><span>Main mic</span
+              ><span class="meter" aria-hidden="true"></span>
+            </button>
+            <button
+              data-mode="backup"
+              aria-pressed="false"
+              disabled
+              title="Listen to the aligned backup"
+            >
+              <i data-icon="audio-lines"></i><span>Backup</span
+              ><span class="meter" aria-hidden="true"></span>
+            </button>
+            <button
+              data-mode="output"
+              aria-pressed="true"
+              disabled
+              title="Listen to the repaired output"
+            >
+              <i data-icon="wand-sparkles"></i><span>Output</span
+              ><span class="meter" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div id="chart">
+            <canvas id="wave" aria-hidden="true"></canvas>
+            <div id="markers"></div>
+            <div id="heard"></div>
+            <div id="cursor"></div>
+            <div id="hover-time" hidden></div>
+            <input
+              id="seek"
+              type="range"
+              min="0"
+              step="0.001"
+              max="1"
+              value="0"
+              aria-label="Playback position"
+              disabled
+            />
+          </div>
+        </div>
+        <div class="scroll" hidden id="scroll">
+          <input id="pan" type="range" min="0" max="1000" value="0" aria-label="Scroll timeline" />
+        </div>
+        <div class="legend">
+          <span class="key missing">Dropout</span><span class="key patch">Restored audio</span
+          ><span id="format"></span>
+        </div>
+      </section>
+      <div class="summary">
+        <section class="repairs">
+          <div class="line">
+            <h2>Repairs <span id="count"></span></h2>
+            <span id="restored"></span><span id="listening" role="status" hidden></span>
+          </div>
+          <div id="rows"></div>
+        </section>
+        <section class="metrics">
+          <div class="line">
+            <h2>Track alignment</h2>
+            <button class="plain" id="details" aria-label="Explain alignment">
+              <i data-icon="info"></i>
+            </button>
+          </div>
+          <dl>
+            <div>
+              <dt>Backup offset</dt>
+              <dd id="offset">…</dd>
+            </div>
+            <div>
+              <dt>Clock drift</dt>
+              <dd id="drift">…</dd>
+            </div>
+            <div>
+              <dt>Waveform correlation</dt>
+              <dd id="correlation">…</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+      <footer>
+        <span><i data-icon="lock-keyhole"></i>Audio stays on this device</span>
+        <button class="plain" id="credit">Sample credits <i data-icon="arrow-up-right"></i></button>
+        <button class="plain" id="reset" hidden><i data-icon="undo-2"></i>Load sample</button>
+      </footer>
+    </main>
+    <dialog id="files" aria-labelledby="open-title">
+      <div class="line">
+        <h2 id="open-title">Open recordings</h2>
+        <button class="plain close" aria-label="Close"><i data-icon="x"></i></button>
+      </div>
+      <p>
+        Choose two recordings of the same speech. The main mic should have gaps where the backup
+        still has sound.
+      </p>
+      <div class="drop">
+        <label
+          ><i data-icon="mic"></i>Main mic<small>Choose a file or drop it here</small
+          ><input
+            type="file"
+            aria-label="Main microphone file"
+            accept="audio/*,.wav,.m4a,.flac,.mp3,.ogg"
+        /></label>
+        <label
+          ><i data-icon="audio-lines"></i>Backup mic<small>Choose a file or drop it here</small
+          ><input
+            type="file"
+            aria-label="Backup microphone file"
+            accept="audio/*,.wav,.m4a,.flac,.mp3,.ogg"
+        /></label>
+      </div>
+      <p class="note">
+        Use PCM WAV for best results. Other formats depend on your browser. Each file must be 4
+        seconds to 5 minutes, up to 60 MiB. At least half of the shorter track must overlap. Output
+        is mono.
+      </p>
+      <p role="status" id="notice" hidden></p>
+      <div class="dialog-actions">
+        <button class="plain" id="load-sample">Try the sample</button>
+        <button class="primary" id="analyze" disabled>
+          <i data-icon="audio-lines"></i>Find repairs
+        </button>
+      </div>
+    </dialog>
+    <dialog id="guide" aria-labelledby="guide-title">
+      <div class="line">
+        <h2 id="guide-title">How it works</h2>
+        <button class="plain close" aria-label="Close"><i data-icon="x"></i></button>
+      </div>
+      <section id="instructions">
+        <p>
+          Record the same conversation on two devices. If the main mic cuts out while its clock
+          keeps running, Second Take can patch the silent section with sound from the other mic.
+        </p>
+        <ol>
+          <li>
+            Open both recordings or play the sample. Matching speech aligns the tracks
+            automatically.
+          </li>
+          <li>
+            Select the headphones next to a gap to hear the original followed by the repair. The
+            play icon previews only the current track. Switch between <b>Original</b> and
+            <b>Repaired</b> during playback. Select <b>Backup</b> on the timeline to hear the other
+            mic.
+          </li>
+          <li>
+            Turn off any repair that sounds wrong. <b>Export WAV</b> saves the output with the
+            enabled patches, regardless of which track you are listening to.
+          </li>
+        </ol>
+        <p>
+          Only sustained digital silence with sound on the backup is eligible. Deleted time,
+          clipping, noisy speech and missing audio on both mics require other editing tools. No
+          speech is generated.
+        </p>
+        <p class="note">
+          Press Space to play or pause and L to repeat a track, gap or comparison. Use the arrow
+          keys on the timeline to seek. The level bars show the last 40 milliseconds of each track
+          before volume adjustment. Files are processed in this tab and discarded when you leave.
+        </p>
+        <a href="https://github.com/Samim-LTD/second-take" target="_blank" rel="noopener"
+          >View on GitHub</a
+        >
+      </section>
+      <section id="alignment" hidden>
+        <p>
+          <b>Backup offset</b> is the time in the backup that corresponds to the start of the main
+          recording. A positive value means the backup started earlier.
+        </p>
+        <p>
+          <b>Clock drift</b> measures how fast the backup timeline advances relative to the main
+          mic, in parts per million. A drift of +100 ppm adds 0.1 milliseconds per second.
+        </p>
+        <p>
+          <b>Waveform correlation</b> is the mean absolute correlation of matching audio windows.
+          Values near 1 indicate similar waveforms. This measures alignment, not the quality of a
+          repair.
+        </p>
+      </section>
+      <section id="credits" hidden>
+        <p>
+          <b>Rainbow Passage</b> uses speech from two real microphones in the
+          <a href="https://doi.org/10.7488/ds/2645" target="_blank" rel="noopener"
+            >CSTR VCTK Corpus 0.92</a
+          >, speaker p225.
+        </p>
+        <p>
+          © 2019 University of Edinburgh, CSTR. Junichi Yamagishi, Christophe Veaux and Kirsten
+          MacDonald. Licensed under
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener"
+            >CC BY 4.0</a
+          >.
+        </p>
+        <p>
+          Three readings were trimmed and joined. We added three silent gaps to the main mic, and
+          adjusted the timing, clock rate and level of the backup. The same repair engine runs on
+          the sample and your files.
+        </p>
+        <p>
+          Keep this credit if you share the sample. It is included in the exported WAV metadata.
+        </p>
+        <div class="sources">
+          <a href="sample/primary.wav" download>Main mic WAV</a
+          ><a href="sample/backup.wav" download>Backup WAV</a>
+        </div>
+      </section>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

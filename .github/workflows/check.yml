@@ -1,0 +1,31 @@
+name: Check Second Take
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check browser modules
+        run: |
+          for file in web/*.mjs; do node --check "$file"; done
+          python3 -m compileall -q scripts
+      - name: Run regression tests
+        run: node --test tests/*.test.mjs
+      - name: Check the PCM encoder and regenerate the waveform preview
+        run: |
+          rustc --edition 2021 --test src/pcm.rs -o "$RUNNER_TEMP/pcm-test"
+          "$RUNNER_TEMP/pcm-test"
+          node scripts/preview.mjs
+          git diff --exit-code -- web/preview.svg
